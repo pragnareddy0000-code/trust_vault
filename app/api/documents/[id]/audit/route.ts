@@ -1,11 +1,11 @@
 import { desc, eq } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { db } from "@/db/client";
-import { auditLog } from "@/db/schema";
-import { recordAuditEvent } from "@/lib/audit/record";
+import { auditLog, documents } from "@/db/schema";
+import { recordDocumentDenialIfApplicable } from "@/lib/audit/record";
+import { fetchExpiredSharesForAudit } from "@/lib/audit/share-history";
 import { requireUser } from "@/lib/auth/current-user";
 import { requireDocumentAccess } from "@/lib/authz/authorize";
-import { ForbiddenError } from "@/lib/authz/errors";
 import { handleRouteError, jsonOk } from "@/lib/http/respond";
 import { paginationQuerySchema, uuidSchema } from "@/lib/validation/schemas";
 
@@ -35,6 +35,7 @@ export async function GET(req: NextRequest, ctx: RouteContext) {
         actorEmail: auditLog.actorEmail,
         action: auditLog.action,
         documentId: auditLog.documentId,
+        documentTitle: documents.title,
         shareId: auditLog.shareId,
         metadata: auditLog.metadata,
         prevHash: auditLog.prevHash,
@@ -42,22 +43,25 @@ export async function GET(req: NextRequest, ctx: RouteContext) {
         createdAt: auditLog.createdAt,
       })
       .from(auditLog)
+      .leftJoin(documents, eq(auditLog.documentId, documents.id))
       .where(eq(auditLog.documentId, parsedDocId))
       .orderBy(desc(auditLog.seq))
       .limit(limit)
       .offset(offset);
 
-    return jsonOk({ entries, limit, offset });
+    const expiredShares = await fetchExpiredSharesForAudit({
+      documentId: parsedDocId,
+      limit,
+    });
+
+    return jsonOk({ entries, expiredShares, limit, offset });
   } catch (err) {
-    if (err instanceof ForbiddenError && currentUser && parsedDocId) {
-      await recordAuditEvent({
-        actorId: currentUser.id,
-        actorEmail: currentUser.email,
-        action: "access_denied",
-        documentId: parsedDocId,
-        metadata: { operation: "read_audit", reason: err.code },
-      }).catch(() => {});
-    }
+    await recordDocumentDenialIfApplicable(
+      err,
+      currentUser,
+      parsedDocId,
+      "read_audit"
+    );
     return handleRouteError(err);
   }
 }

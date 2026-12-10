@@ -68,6 +68,7 @@ export const shares = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     revokedBy: text("revoked_by"),
   },
@@ -76,6 +77,12 @@ export const shares = pgTable(
       .on(table.documentId, table.granteeId)
       .where(sql`${table.revokedAt} IS NULL`),
     index("shares_grantee_active_idx").on(table.granteeId, table.revokedAt),
+    index("shares_doc_grantee_active_expiry_idx").on(
+      table.documentId,
+      table.granteeId,
+      table.revokedAt,
+      table.expiresAt
+    ),
   ]
 );
 

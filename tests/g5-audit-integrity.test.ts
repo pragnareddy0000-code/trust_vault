@@ -5,10 +5,9 @@ import { db, getPool, withTransaction } from "@/db/client";
 import { auditLog, documents } from "@/db/schema";
 import { recordAudit } from "@/lib/audit/record";
 import { verifyAuditChain } from "@/lib/audit/verify";
-import { hasDbEnv } from "./helpers/api";
 import { createTestUser } from "./helpers/users";
 
-describe.skipIf(!hasDbEnv())("G5: Tamper-evident append-only audit log", () => {
+describe("G5: Tamper-evident append-only audit log", () => {
   it("blocks UPDATE, DELETE, and TRUNCATE and maintains a valid SHA-256 hash chain", async () => {
     const alice = await createTestUser("g5-alice");
     const docId = crypto.randomUUID();

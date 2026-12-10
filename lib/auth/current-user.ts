@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { db, withTransaction } from "@/db/client";
 import { profiles, sessionSeen } from "@/db/schema";
 import { recordAudit } from "@/lib/audit/record";
-import { UnauthorizedError } from "@/lib/authz/errors";
+import { ForbiddenError, UnauthorizedError } from "@/lib/authz/errors";
 import { auth } from "./server";
 
 export type UserRole = "user" | "admin";
@@ -13,6 +13,7 @@ export interface AuthenticatedUser {
   name: string | null;
   role: UserRole;
   sessionId: string | null;
+  emailVerified?: boolean;
 }
 
 interface SessionShape {
@@ -20,6 +21,7 @@ interface SessionShape {
     id?: string;
     email?: string;
     name?: string | null;
+    emailVerified?: boolean;
   };
   session?: {
     id?: string;
@@ -135,6 +137,12 @@ export async function requireUser(): Promise<AuthenticatedUser> {
     throw new UnauthorizedError("Authentication required");
   }
 
+  if (data.user.emailVerified === false) {
+    throw new ForbiddenError(
+      "EMAIL_NOT_VERIFIED: Please verify your email address with the OTP sent to your inbox."
+    );
+  }
+
   const userId = data.user.id;
   const email = data.user.email.trim().toLowerCase();
   const name = data.user.name ?? null;
@@ -182,6 +190,7 @@ export async function requireUser(): Promise<AuthenticatedUser> {
     name: existing[0]?.name ?? name,
     role,
     sessionId,
+    emailVerified: Boolean(data.user.emailVerified),
   };
 }
 

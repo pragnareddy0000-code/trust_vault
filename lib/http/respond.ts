@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
+import { extractDbErrorDetails } from "@/db/client";
 import { HttpError } from "@/lib/authz/errors";
 
 export function jsonOk<T>(data: T, status = 200): NextResponse {
@@ -46,7 +47,24 @@ export function handleRouteError(err: unknown): NextResponse {
     );
   }
 
-  console.error("[TrustVault] Unhandled route error:", err);
+  const pgErr = extractDbErrorDetails(err);
+  if (pgErr) {
+    console.error("[TrustVault] Unhandled DB route error:", pgErr);
+  } else {
+    console.error("[TrustVault] Unhandled route error:", err);
+  }
+
+  if (process.env.NODE_ENV === "development") {
+    const devDetail = pgErr?.message || (err instanceof Error ? err.message : "");
+    if (devDetail) {
+      return jsonError(
+        500,
+        "INTERNAL_ERROR",
+        `Internal server error: ${devDetail}`
+      );
+    }
+  }
+
   return jsonError(500, "INTERNAL_ERROR", "Internal server error");
 }
 

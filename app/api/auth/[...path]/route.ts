@@ -45,12 +45,21 @@ async function auditAuthResponse(
   try {
     const clonedRes = res.clone();
     const payload = (await clonedRes.json()) as {
-      user?: { id?: string; email?: string; name?: string | null };
+      user?: {
+        id?: string;
+        email?: string;
+        name?: string | null;
+        emailVerified?: boolean;
+      };
       session?: { id?: string; token?: string };
       token?: string;
     };
 
-    if (payload?.user?.id && payload?.user?.email) {
+    if (
+      payload?.user?.id &&
+      payload?.user?.email &&
+      payload?.user?.emailVerified !== false
+    ) {
       await syncProfileAndAuditLogin({
         id: payload.user.id,
         email: payload.user.email,

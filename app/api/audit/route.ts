@@ -1,7 +1,8 @@
 import { and, desc, eq, type SQL } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { db } from "@/db/client";
-import { auditLog } from "@/db/schema";
+import { auditLog, documents } from "@/db/schema";
+import { fetchExpiredSharesForAudit } from "@/lib/audit/share-history";
 import { requireUser } from "@/lib/auth/current-user";
 import { ForbiddenError } from "@/lib/authz/errors";
 import { handleRouteError, jsonOk } from "@/lib/http/respond";
@@ -37,6 +38,7 @@ export async function GET(req: NextRequest) {
         actorEmail: auditLog.actorEmail,
         action: auditLog.action,
         documentId: auditLog.documentId,
+        documentTitle: documents.title,
         shareId: auditLog.shareId,
         metadata: auditLog.metadata,
         prevHash: auditLog.prevHash,
@@ -44,13 +46,22 @@ export async function GET(req: NextRequest) {
         createdAt: auditLog.createdAt,
       })
       .from(auditLog)
+      .leftJoin(documents, eq(auditLog.documentId, documents.id))
       .where(conditions.length > 0 ? and(...conditions) : undefined)
       .orderBy(desc(auditLog.seq))
       .limit(filters.limit)
       .offset(filters.offset);
 
+    const expiredShares = filters.action
+      ? []
+      : await fetchExpiredSharesForAudit({
+          documentId: filters.documentId,
+          limit: filters.limit,
+        });
+
     return jsonOk({
       entries,
+      expiredShares,
       limit: filters.limit,
       offset: filters.offset,
     });

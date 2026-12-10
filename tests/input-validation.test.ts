@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { hasRequiredLevel } from "@/lib/authz/policy";
 import { buildFileStreamHeaders } from "@/lib/http/headers";
+import { formatFileTypeLabel } from "@/lib/upload/file-type-label";
 import {
   createShareSchema,
   patchShareSchema,
@@ -41,10 +42,20 @@ describe("Input validation and security headers", () => {
     expect(
       createShareSchema.safeParse({
         email: "bob@example.com",
+        permission: "view_once",
+      }).success
+    ).toBe(true);
+
+    expect(
+      createShareSchema.safeParse({
+        email: "bob@example.com",
         permission: "admin",
       }).success
     ).toBe(false);
 
+    expect(
+      patchShareSchema.safeParse({ permission: "view_once" }).success
+    ).toBe(true);
     expect(
       patchShareSchema.safeParse({ permission: "download" }).success
     ).toBe(true);
@@ -72,6 +83,9 @@ describe("Input validation and security headers", () => {
 
   it("verifies policy matrix levels", () => {
     expect(hasRequiredLevel("none", "view")).toBe(false);
+    expect(hasRequiredLevel("view_once", "view")).toBe(true);
+    expect(hasRequiredLevel("view_once", "download")).toBe(false);
+    expect(hasRequiredLevel("view_once", "share")).toBe(false);
     expect(hasRequiredLevel("view", "view")).toBe(true);
     expect(hasRequiredLevel("view", "download")).toBe(false);
     expect(hasRequiredLevel("download", "download")).toBe(true);
@@ -79,6 +93,24 @@ describe("Input validation and security headers", () => {
     expect(hasRequiredLevel("owner", "share")).toBe(true);
     expect(hasRequiredLevel("owner", "delete")).toBe(true);
     expect(hasRequiredLevel("admin", "delete")).toBe(true);
+  });
+
+  it("formats MIME types as human-readable file types", () => {
+    expect(
+      formatFileTypeLabel(
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "deck.pptx"
+      )
+    ).toBe("PowerPoint Presentation (.pptx)");
+    expect(
+      formatFileTypeLabel(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "budget.xlsx"
+      )
+    ).toBe("Excel Spreadsheet (.xlsx)");
+    expect(formatFileTypeLabel("application/pdf", "paper.pdf")).toBe(
+      "PDF Document (.pdf)"
+    );
   });
 });
 

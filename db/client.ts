@@ -6,11 +6,31 @@ const globalForDb = globalThis as unknown as {
   trustvaultPool?: Pool;
 };
 
+export function normalizePgConnectionString(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const sslMode = parsed.searchParams.get("sslmode");
+    const hasLibpqCompat = parsed.searchParams.has("uselibpqcompat");
+    if (
+      !hasLibpqCompat &&
+      (sslMode === "require" || sslMode === "prefer" || sslMode === "verify-ca")
+    ) {
+      parsed.searchParams.set("sslmode", "verify-full");
+      return parsed.toString();
+    }
+  } catch {
+    // Return raw URL if non-standard connection string format
+  }
+  return rawUrl;
+}
+
 function createPool(): Pool {
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) {
+  const rawUrl = process.env.DATABASE_URL;
+  if (!rawUrl) {
     throw new Error("DATABASE_URL environment variable is not set");
   }
+
+  const connectionString = normalizePgConnectionString(rawUrl);
 
   return new Pool({
     connectionString,

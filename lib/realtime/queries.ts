@@ -18,6 +18,7 @@ export async function sealSharedWithMeQuery(userId: string, limit = 50) {
       mimeType: documents.mimeType,
       sizeBytes: documents.sizeBytes,
       permission: shares.permission,
+      expiresAt: shares.expiresAt,
       ownerId: documents.ownerId,
       sharedAt: shares.createdAt,
       documentCreatedAt: documents.createdAt,

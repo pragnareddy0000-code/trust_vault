@@ -4,16 +4,23 @@ export const uuidSchema = z.string().uuid("Invalid UUID");
 
 export const documentScopeSchema = z.enum(["owned", "shared"]).default("owned");
 
-export const sharePermissionSchema = z.enum(["view", "download"]);
+export const sharePermissionSchema = z.enum(["view", "view_once", "download"]);
 
 export const createShareSchema = z.object({
   email: z.string().trim().email("Valid email is required").max(320),
   permission: sharePermissionSchema,
+  expiresAt: z.unknown().optional(),
 });
 
-export const patchShareSchema = z.object({
-  permission: sharePermissionSchema,
-});
+export const patchShareSchema = z
+  .object({
+    permission: sharePermissionSchema.optional(),
+    expiresAt: z.unknown().optional(),
+  })
+  .refine(
+    (data) => data.permission !== undefined || data.expiresAt !== undefined,
+    { message: "Provide permission or expiresAt to update" }
+  );
 
 export const paginationQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),

@@ -4,10 +4,9 @@ import { db } from "@/db/client";
 import { documents } from "@/db/schema";
 import { authorize, requireDocumentAccess } from "@/lib/authz/authorize";
 import { NotFoundError } from "@/lib/authz/errors";
-import { hasDbEnv } from "./helpers/api";
 import { createTestUser } from "./helpers/users";
 
-describe.skipIf(!hasDbEnv())("G1: No unauthorised access", () => {
+describe("G1: No unauthorised access", () => {
   it("denies non-grantees with level=none and throws 404 NotFoundError", async () => {
     const alice = await createTestUser("g1-alice");
     const mallory = await createTestUser("g1-mallory");

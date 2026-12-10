@@ -1,5 +1,19 @@
 import type { NextConfig } from "next";
 
+const isDev = process.env.NODE_ENV === "development";
+const documentPageCsp = [
+  "default-src 'self'",
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data: blob:",
+  "connect-src 'self'",
+  "frame-src 'self'",
+  "object-src 'self'",
+  "base-uri 'none'",
+  "form-action 'self'",
+].join("; ");
+
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   async headers() {
@@ -20,9 +34,21 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      {
+        source: "/dashboard/documents/:id",
+        headers: [
+          {
+            key: "Content-Security-Policy",
+            value: documentPageCsp,
+          },
+        ],
+      },
+      {
+        source: "/api/documents/:id/view",
+        headers: [{ key: "X-Frame-Options", value: "SAMEORIGIN" }],
+      },
     ];
   },
 };
 
 export default nextConfig;
-

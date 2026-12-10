@@ -1,11 +1,14 @@
 import type { NextRequest } from "next/server";
 import { withTransaction } from "@/db/client";
-import { recordAudit, recordAuditEvent } from "@/lib/audit/record";
+import {
+  recordAudit,
+  recordDocumentDenialIfApplicable,
+} from "@/lib/audit/record";
 import { requireUser } from "@/lib/auth/current-user";
 import { requireDocumentAccess } from "@/lib/authz/authorize";
-import { ForbiddenError } from "@/lib/authz/errors";
 import { buildFileStreamHeaders } from "@/lib/http/headers";
 import { handleRouteError } from "@/lib/http/respond";
+import { publishLiveEvent } from "@/lib/realtime/live-bus";
 import { getDocumentObjectStream } from "@/lib/storage/files";
 import { uuidSchema } from "@/lib/validation/schemas";
 
@@ -43,6 +46,13 @@ export async function GET(_req: NextRequest, ctx: RouteContext) {
       });
     });
 
+    publishLiveEvent({
+      targetUserIds: [access.ownerId],
+      includeAdmins: true,
+      type: "audit:created",
+      documentId: parsedDocId,
+    });
+
     const headers = buildFileStreamHeaders({
       disposition: "attachment",
       filename: access.originalFilename,
@@ -52,15 +62,12 @@ export async function GET(_req: NextRequest, ctx: RouteContext) {
 
     return new Response(stream, { status: 200, headers });
   } catch (err) {
-    if (err instanceof ForbiddenError && currentUser && parsedDocId) {
-      await recordAuditEvent({
-        actorId: currentUser.id,
-        actorEmail: currentUser.email,
-        action: "access_denied",
-        documentId: parsedDocId,
-        metadata: { operation: "download", reason: err.code },
-      }).catch(() => {});
-    }
+    await recordDocumentDenialIfApplicable(
+      err,
+      currentUser,
+      parsedDocId,
+      "download"
+    );
     return handleRouteError(err);
   }
 }

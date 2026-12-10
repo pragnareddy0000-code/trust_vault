@@ -5,19 +5,78 @@ export const INLINE_SAFE_MIME_TYPES = new Set<string>([
   "image/png",
   "image/jpeg",
   "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/json",
 ]);
+
+export const CLIENT_RENDERED_OFFICE_MIME_TYPES = new Set<string>([
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+]);
+
+export function isClientRenderedOfficeMimeType(mimeType: string): boolean {
+  return CLIENT_RENDERED_OFFICE_MIME_TYPES.has(mimeType);
+}
+
+export function isViewableMimeType(mimeType: string): boolean {
+  return (
+    INLINE_SAFE_MIME_TYPES.has(mimeType) ||
+    CLIENT_RENDERED_OFFICE_MIME_TYPES.has(mimeType)
+  );
+}
 
 export const ALLOWED_UPLOAD_MIME_TYPES = new Set<string>([
   "application/pdf",
   "image/png",
   "image/jpeg",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "text/plain",
   "text/csv",
   "application/json",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "text/markdown",
   "application/zip",
 ]);
+
+const MIME_ALIASES: Record<string, string> = {
+  "image/jpg": "image/jpeg",
+  "text/x-markdown": "text/markdown",
+  "application/csv": "text/csv",
+  "text/json": "application/json",
+  "application/x-zip-compressed": "application/zip",
+  "application/x-zip": "application/zip",
+};
+
+const EXTENSION_TO_MIME: Record<string, string> = {
+  ".pdf": "application/pdf",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pptx":
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx":
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".doc": "application/msword",
+  ".docx":
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".txt": "text/plain",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".md": "text/markdown",
+  ".markdown": "text/markdown",
+  ".zip": "application/zip",
+};
+
+const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04];
+const ZIP_EMPTY_MAGIC = [0x50, 0x4b, 0x05, 0x06];
 
 export function isInlineSafeMimeType(mimeType: string): boolean {
   return INLINE_SAFE_MIME_TYPES.has(mimeType);
@@ -37,15 +96,48 @@ function isLikelyPlainText(buf: Buffer): boolean {
   return true;
 }
 
+function getFileExtension(filename?: string): string {
+  if (!filename) return "";
+  const idx = filename.lastIndexOf(".");
+  if (idx === -1) return "";
+  return filename.slice(idx).toLowerCase();
+}
+
+export function resolveUploadMimeType(
+  declaredMime: string,
+  filename?: string
+): string {
+  const base = declaredMime.split(";")[0].trim().toLowerCase();
+  const aliased = MIME_ALIASES[base] ?? base;
+  const ext = getFileExtension(filename);
+
+  // Windows browsers often send .csv with application/vnd.ms-excel
+  if (ext === ".csv" && aliased === "application/vnd.ms-excel") {
+    return "text/csv";
+  }
+
+  // Browsers on Windows often send "" or application/octet-stream for .md, .json, etc.
+  if (
+    (!aliased || aliased === "application/octet-stream") &&
+    ext &&
+    EXTENSION_TO_MIME[ext]
+  ) {
+    return EXTENSION_TO_MIME[ext];
+  }
+
+  return aliased;
+}
+
 /**
  * Validates that the declared MIME type is allow-listed and matches magic bytes
  * (where applicable) so attackers cannot upload HTML/JS/SVG disguised as safe types.
  */
 export function validateMimeAndMagicBytes(
   declaredMime: string,
-  buffer: Buffer
+  buffer: Buffer,
+  filename?: string
 ): string {
-  const normalized = declaredMime.split(";")[0].trim().toLowerCase();
+  const normalized = resolveUploadMimeType(declaredMime, filename);
 
   if (!ALLOWED_UPLOAD_MIME_TYPES.has(normalized)) {
     throw new UnsupportedMediaTypeError(
@@ -54,7 +146,6 @@ export function validateMimeAndMagicBytes(
   }
 
   if (normalized === "application/pdf") {
-    // %PDF-
     if (!hasMagicBytes(buffer, [0x25, 0x50, 0x44, 0x46, 0x2d])) {
       throw new UnsupportedMediaTypeError("Invalid PDF file signature");
     }
@@ -69,19 +160,35 @@ export function validateMimeAndMagicBytes(
       throw new UnsupportedMediaTypeError("Invalid JPEG file signature");
     }
   } else if (
+    normalized === "application/msword" ||
+    normalized === "application/vnd.ms-excel" ||
+    normalized === "application/vnd.ms-powerpoint"
+  ) {
+    if (!hasMagicBytes(buffer, OLE2_MAGIC)) {
+      throw new UnsupportedMediaTypeError("Invalid Office (.doc/.xls/.ppt) file signature");
+    }
+  } else if (
     normalized ===
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
     normalized ===
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
-    normalized === "application/zip"
+    normalized ===
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation"
   ) {
-    // PK\x03\x04
-    if (!hasMagicBytes(buffer, [0x50, 0x4b, 0x03, 0x04])) {
-      throw new UnsupportedMediaTypeError("Invalid archive/Office file signature");
+    if (!hasMagicBytes(buffer, ZIP_MAGIC)) {
+      throw new UnsupportedMediaTypeError("Invalid Office (.docx/.xlsx/.pptx) file signature");
+    }
+  } else if (normalized === "application/zip") {
+    if (
+      !hasMagicBytes(buffer, ZIP_MAGIC) &&
+      !hasMagicBytes(buffer, ZIP_EMPTY_MAGIC)
+    ) {
+      throw new UnsupportedMediaTypeError("Invalid archive file signature");
     }
   } else if (
     normalized === "text/plain" ||
     normalized === "text/csv" ||
+    normalized === "text/markdown" ||
     normalized === "application/json"
   ) {
     if (!isLikelyPlainText(buffer)) {
@@ -91,4 +198,3 @@ export function validateMimeAndMagicBytes(
 
   return normalized;
 }
-

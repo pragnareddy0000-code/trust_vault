@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { db, withTransaction } from "@/db/client";
 import { documents, profiles, shares } from "@/db/schema";
@@ -6,6 +6,7 @@ import { recordAudit } from "@/lib/audit/record";
 import { requireUser } from "@/lib/auth/current-user";
 import { BadRequestError } from "@/lib/authz/errors";
 import { handleRouteError, jsonOk } from "@/lib/http/respond";
+import { publishLiveEvent } from "@/lib/realtime/live-bus";
 import {
   deleteDocumentObject,
   generateObjectKey,
@@ -53,6 +54,7 @@ export async function GET(req: NextRequest) {
         mimeType: documents.mimeType,
         sizeBytes: documents.sizeBytes,
         permission: shares.permission,
+        expiresAt: shares.expiresAt,
         ownerId: documents.ownerId,
         ownerEmail: profiles.email,
         sharedAt: shares.createdAt,
@@ -65,6 +67,7 @@ export async function GET(req: NextRequest) {
         and(
           eq(shares.granteeId, user.id),
           isNull(shares.revokedAt),
+          or(isNull(shares.expiresAt), gt(shares.expiresAt, sql`now()`)),
           isNull(documents.deletedAt)
         )
       )
@@ -102,7 +105,8 @@ export async function POST(req: NextRequest) {
     const { buffer, sizeBytes, sha256 } = await readStreamWithLimit(fileEntry);
     const mimeType = validateMimeAndMagicBytes(
       fileEntry.type || "application/octet-stream",
-      buffer
+      buffer,
+      safeFilename
     );
 
     const objectKey = generateObjectKey();
@@ -149,6 +153,19 @@ export async function POST(req: NextRequest) {
         });
 
         return doc;
+      });
+
+      publishLiveEvent({
+        targetUserIds: [user.id],
+        includeAdmins: true,
+        type: "document:created",
+        documentId: inserted.id,
+      });
+      publishLiveEvent({
+        targetUserIds: [user.id],
+        includeAdmins: true,
+        type: "audit:created",
+        documentId: inserted.id,
       });
 
       return jsonOk({ document: inserted }, 201);

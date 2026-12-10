@@ -1,9 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { AuditTable } from "@/components/AuditTable";
+import { LiveBadge } from "@/components/LiveBadge";
+import {
+  useBroadcastLiveEvent,
+  useLiveSync,
+} from "@/components/RealtimeProvider";
 import { SharePanel, type ShareItem } from "@/components/SharePanel";
+import { formatFileTypeLabel } from "@/lib/upload/file-type-label";
+
+const PreviewPane = dynamic(
+  () => import("@/components/preview/PreviewPane"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950 p-6">
+        <div className="h-6 w-1/3 animate-pulse rounded bg-slate-800" />
+        <div className="h-[480px] w-full animate-pulse rounded-lg bg-slate-900" />
+      </div>
+    ),
+  }
+);
 
 interface DocumentDetail {
   id: string;
@@ -17,11 +37,14 @@ interface DocumentDetail {
   createdAt: string;
 }
 
-const INLINE_SAFE = new Set([
+const NATIVE_VIEW_LINK_MIMES = new Set([
   "application/pdf",
   "image/png",
   "image/jpeg",
   "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/json",
 ]);
 
 export default function DocumentDetailPage() {
@@ -31,14 +54,22 @@ export default function DocumentDetailPage() {
 
   const [doc, setDoc] = useState<DocumentDetail | null>(null);
   const [permission, setPermission] = useState<string>("none");
+  const [shareExpiresAt, setShareExpiresAt] = useState<string | null>(null);
+  const [hasStoredObject, setHasStoredObject] = useState<boolean>(true);
   const [shares, setShares] = useState<ShareItem[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
+  const wasOpenRef = useRef(false);
+  const shareExpiresAtRef = useRef<string | null>(null);
+  const broadcast = useBroadcastLiveEvent();
 
   const isOwnerOrAdmin = permission === "owner" || permission === "admin";
   const canDownload =
-    isOwnerOrAdmin || permission === "download";
+    permission === "download" ||
+    permission === "owner" ||
+    permission === "admin";
 
   const loadDocument = useCallback(async () => {
     try {
@@ -47,13 +78,26 @@ export default function DocumentDetailPage() {
       });
       const body = await res.json();
       if (!res.ok) {
-        setError(body?.error?.message || "Document not found");
+        setDoc(null);
+        if (res.status === 404 && wasOpenRef.current && shareExpiresAtRef.current) {
+          setErrorCode("SHARE_EXPIRED");
+          setError("This share has expired");
+        } else {
+          setErrorCode(body?.error?.code ?? null);
+          setError(body?.error?.message || "Document not found");
+        }
         setLoading(false);
         return;
       }
 
+      wasOpenRef.current = true;
+      shareExpiresAtRef.current = body.shareExpiresAt ?? null;
+      setError(null);
+      setErrorCode(null);
       setDoc(body.document);
       setPermission(body.permission);
+      setShareExpiresAt(body.shareExpiresAt ?? null);
+      setHasStoredObject(body.hasStoredObject !== false);
 
       if (body.permission === "owner" || body.permission === "admin") {
         const sharesRes = await fetch(`/api/documents/${documentId}/shares`, {
@@ -75,6 +119,79 @@ export default function DocumentDetailPage() {
     loadDocument();
   }, [loadDocument]);
 
+  useEffect(() => {
+    if (!shareExpiresAt) return;
+    const delay = new Date(shareExpiresAt).getTime() - Date.now();
+    if (delay <= 0) {
+      void loadDocument();
+      return;
+    }
+    if (delay > 2_147_483_647) return;
+    const timer = setTimeout(() => {
+      void loadDocument();
+    }, delay + 100);
+    return () => clearTimeout(timer);
+  }, [loadDocument, shareExpiresAt]);
+
+  const closeViewOnce = useCallback(() => {
+    setDoc(null);
+    setErrorCode("VIEW_ONCE_CONSUMED");
+    setError(
+      "Access denied. You have already viewed this file and the file is closed."
+    );
+  }, []);
+
+  const isActiveViewOnce = doc !== null && permission === "view_once";
+
+  useLiveSync(
+    (event) => {
+      if (event?.type === "share:revoked" && event.reason === "view_once_consumed") {
+        // Keep active view_once session open until refresh/navigation/close;
+        // owners/admins still update their share list live.
+        if (isActiveViewOnce) return;
+      }
+      if (!event && isActiveViewOnce) {
+        // Avoid background/focus polling closing an active first-time view_once preview
+        return;
+      }
+      void loadDocument();
+    },
+    {
+      documentId,
+      eventTypes: [
+        "share:created",
+        "share:updated",
+        "share:revoked",
+        "document:deleted",
+      ],
+      intervalMs: isActiveViewOnce ? 0 : 2500,
+    }
+  );
+
+  useEffect(() => {
+    function handlePageHide() {
+      if (permission === "view_once") {
+        closeViewOnce();
+      }
+    }
+
+    function handlePageShow(event: PageTransitionEvent) {
+      if (event.persisted) {
+        if (permission === "view_once") {
+          closeViewOnce();
+        }
+        void loadDocument();
+      }
+    }
+
+    window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("pageshow", handlePageShow);
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("pageshow", handlePageShow);
+    };
+  }, [closeViewOnce, loadDocument, permission]);
+
   async function handleDelete() {
     if (!confirm("Soft-delete this document and revoke all access?")) return;
     setDeleting(true);
@@ -83,6 +200,11 @@ export default function DocumentDetailPage() {
         method: "DELETE",
       });
       if (res.ok) {
+        broadcast({
+          type: "document:deleted",
+          documentId,
+          reason: "document_deleted",
+        });
         router.push("/dashboard/my-documents");
       } else {
         const body = await res.json();
@@ -101,6 +223,47 @@ export default function DocumentDetailPage() {
     );
   }
 
+  if (errorCode === "VIEW_ONCE_CONSUMED") {
+    return (
+      <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-8 text-red-200">
+        <div className="text-lg font-semibold text-white">Access Denied</div>
+        <p className="mt-2 text-sm text-red-200">
+          You have already viewed this file and the file is closed.
+        </p>
+        <div className="mt-5">
+          <Link
+            href="/dashboard/shared-with-me"
+            className="inline-block rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+          >
+            Back to Shared with me
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (errorCode === "SHARE_EXPIRED") {
+    return (
+      <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-8 text-amber-100">
+        <div className="text-lg font-semibold text-white">
+          This share has expired
+        </div>
+        <p className="mt-2 text-sm text-amber-200/90">
+          Your temporary access to this document has ended and is no longer
+          available.
+        </p>
+        <div className="mt-5">
+          <Link
+            href="/dashboard/shared-with-me"
+            className="inline-block rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+          >
+            Back to Shared with me
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   if (error || !doc) {
     return (
       <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-8 text-sm text-red-300">
@@ -109,30 +272,56 @@ export default function DocumentDetailPage() {
     );
   }
 
-  const canViewInline = INLINE_SAFE.has(doc.mimeType);
+  const showOpenTabLink =
+    hasStoredObject &&
+    permission !== "view_once" &&
+    NATIVE_VIEW_LINK_MIMES.has(doc.mimeType);
 
   return (
     <div className="space-y-6">
+      {permission === "view_once" && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-purple-500/40 bg-purple-500/10 px-4 py-3 text-xs text-purple-200">
+          <span>
+            <strong>View once:</strong> This document can be viewed this single
+            time only. Refreshing or leaving this page closes the file and
+            denies further access.
+          </span>
+          <button
+            type="button"
+            onClick={closeViewOnce}
+            className="rounded-md border border-purple-400/40 bg-purple-500/20 px-3 py-1 text-xs font-semibold text-purple-100 hover:bg-purple-500/30"
+          >
+            Close file
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-start justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/70 p-6">
         <div>
           <div className="flex items-center gap-3">
             <h1 className="text-2xl font-bold text-white">{doc.title}</h1>
             <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-xs font-medium text-sky-300">
-              {permission}
+              {permission === "view_once" ? "view once" : permission}
             </span>
           </div>
           <div className="mt-2 space-y-1 text-xs text-slate-400">
             <div>File: {doc.originalFilename}</div>
             <div>
-              Type: {doc.mimeType} • Size: {doc.sizeBytes} bytes
+              Type: {formatFileTypeLabel(doc.mimeType, doc.originalFilename)} •
+              Size: {doc.sizeBytes} bytes
             </div>
             <div>Owner: {doc.ownerEmail}</div>
-            <div className="font-mono">SHA-256: {doc.sha256}</div>
+            {shareExpiresAt && (
+              <div className="text-amber-300">
+                Expires on {new Date(shareExpiresAt).toLocaleString()}
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          {canViewInline && (
+        <div className="flex flex-wrap items-center gap-2">
+          <LiveBadge />
+          {showOpenTabLink && (
             <a
               href={`/api/documents/${doc.id}/view`}
               target="_blank"
@@ -143,7 +332,7 @@ export default function DocumentDetailPage() {
             </a>
           )}
 
-          {canDownload && (
+          {hasStoredObject && canDownload && (
             <a
               href={`/api/documents/${doc.id}/download`}
               className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
@@ -165,41 +354,27 @@ export default function DocumentDetailPage() {
         </div>
       </div>
 
-      {canViewInline ? (
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
-          <div className="border-b border-slate-800 px-4 py-2 text-xs text-slate-400">
-            Inline Preview (streamed through TrustVault server)
-          </div>
-          <iframe
-            title={doc.title}
-            src={`/api/documents/${doc.id}/view`}
-            className="h-[460px] w-full bg-white"
-          />
-        </div>
-      ) : (
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-5 text-xs text-slate-400">
-          Inline preview is disabled for {doc.mimeType}.{" "}
-          {canDownload
-            ? "Use the Download button above."
-            : "Your access is view-only, and this file type requires download permission."}
-        </div>
-      )}
+      <PreviewPane
+        documentId={doc.id}
+        mimeType={doc.mimeType}
+        title={doc.title}
+        canDownload={canDownload}
+        hasStoredObject={hasStoredObject}
+        onViewExpired={() => {
+          if (permission === "view_once") {
+            closeViewOnce();
+          }
+          void loadDocument();
+        }}
+      />
 
       {isOwnerOrAdmin && (
-        <>
-          <SharePanel
-            documentId={doc.id}
-            initialShares={shares}
-            onChanged={loadDocument}
-          />
-          <AuditTable
-            endpoint={`/api/documents/${doc.id}/audit`}
-            documentId={doc.id}
-            enableRealtime={false}
-          />
-        </>
+        <SharePanel
+          documentId={doc.id}
+          initialShares={shares}
+          onChanged={loadDocument}
+        />
       )}
     </div>
   );
 }
-

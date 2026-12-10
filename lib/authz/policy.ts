@@ -1,4 +1,10 @@
-export type AccessLevel = "none" | "view" | "download" | "owner" | "admin";
+export type AccessLevel =
+  | "none"
+  | "view_once"
+  | "view"
+  | "download"
+  | "owner"
+  | "admin";
 
 export type DocumentOperation =
   | "read_metadata"
@@ -12,15 +18,16 @@ export type DocumentOperation =
 
 const LEVEL_RANK: Record<AccessLevel, number> = {
   none: 0,
-  view: 1,
-  download: 2,
-  owner: 3,
-  admin: 4,
+  view_once: 1,
+  view: 2,
+  download: 3,
+  owner: 4,
+  admin: 5,
 };
 
 const REQUIRED_LEVEL: Record<DocumentOperation, AccessLevel> = {
-  read_metadata: "view",
-  view: "view",
+  read_metadata: "view_once",
+  view: "view_once",
   download: "download",
   share: "owner",
   revoke: "owner",
@@ -36,4 +43,3 @@ export function hasRequiredLevel(
   const needed = REQUIRED_LEVEL[operation];
   return LEVEL_RANK[actual] >= LEVEL_RANK[needed];
 }
-

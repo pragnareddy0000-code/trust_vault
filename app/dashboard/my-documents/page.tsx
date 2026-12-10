@@ -5,6 +5,8 @@ import {
   DocumentTable,
   type DocumentListItem,
 } from "@/components/DocumentTable";
+import { LiveBadge } from "@/components/LiveBadge";
+import { useLiveSync } from "@/components/RealtimeProvider";
 import { UploadForm } from "@/components/UploadForm";
 
 export default function MyDocumentsPage() {
@@ -29,14 +31,27 @@ export default function MyDocumentsPage() {
     loadDocs();
   }, [loadDocs]);
 
+  useLiveSync(loadDocs, {
+    eventTypes: [
+      "document:created",
+      "document:deleted",
+      "share:created",
+      "share:updated",
+      "share:revoked",
+    ],
+  });
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-white">My Documents</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Private by default. Only you can access uploaded files until you
-          explicitly share them.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-bold text-white">My Documents</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Private by default. Only you can access uploaded files until you
+            explicitly share them.
+          </p>
+        </div>
+        <LiveBadge />
       </div>
 
       <UploadForm onUploaded={loadDocs} />
@@ -51,4 +66,3 @@ export default function MyDocumentsPage() {
     </div>
   );
 }
-

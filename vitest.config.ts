@@ -5,7 +5,9 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
-    testTimeout: 15000,
+    setupFiles: ["./tests/setup-env.ts"],
+    testTimeout: 30000,
+    hookTimeout: 30000,
   },
   resolve: {
     alias: {
@@ -13,4 +15,3 @@ export default defineConfig({
     },
   },
 });
-

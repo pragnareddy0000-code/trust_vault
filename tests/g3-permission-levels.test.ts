@@ -4,10 +4,9 @@ import { db } from "@/db/client";
 import { documents, shares } from "@/db/schema";
 import { requireDocumentAccess } from "@/lib/authz/authorize";
 import { ForbiddenError } from "@/lib/authz/errors";
-import { hasDbEnv } from "./helpers/api";
 import { createTestUser } from "./helpers/users";
 
-describe.skipIf(!hasDbEnv())("G3: Permission levels (view vs download)", () => {
+describe("G3: Permission levels (view vs download)", () => {
   it("allows view-only grantee to view, and rejects download with 403 ForbiddenError", async () => {
     const alice = await createTestUser("g3-alice");
     const bob = await createTestUser("g3-bob");

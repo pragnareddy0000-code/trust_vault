@@ -1,26 +1,33 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { db, withTransaction } from "@/db/client";
 import { documents, profiles, shares } from "@/db/schema";
-import { recordAudit, recordAuditEvent } from "@/lib/audit/record";
+import {
+  recordAudit,
+  recordDocumentDenialIfApplicable,
+} from "@/lib/audit/record";
 import { requireUser } from "@/lib/auth/current-user";
 import { requireDocumentAccess } from "@/lib/authz/authorize";
-import { ForbiddenError } from "@/lib/authz/errors";
-import { handleRouteError, jsonOk } from "@/lib/http/respond";
+import { NotFoundError } from "@/lib/authz/errors";
+import { handleRouteError, jsonError, jsonOk } from "@/lib/http/respond";
+import { publishLiveEvent } from "@/lib/realtime/live-bus";
 import { deleteDocumentObject } from "@/lib/storage/files";
 import { uuidSchema } from "@/lib/validation/schemas";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(_req: NextRequest, ctx: RouteContext) {
+  let currentUser: Awaited<ReturnType<typeof requireUser>> | null = null;
+  let parsedDocId: string | null = null;
+
   try {
-    const user = await requireUser();
+    currentUser = await requireUser();
     const { id } = await ctx.params;
-    const documentId = uuidSchema.parse(id);
+    parsedDocId = uuidSchema.parse(id);
 
     const access = await requireDocumentAccess(
-      user.id,
-      documentId,
+      currentUser.id,
+      parsedDocId,
       "read_metadata"
     );
 
@@ -38,15 +45,49 @@ export async function GET(_req: NextRequest, ctx: RouteContext) {
         createdAt: documents.createdAt,
       })
       .from(documents)
-      .innerJoin(profiles, eq(documents.ownerId, profiles.id))
-      .where(and(eq(documents.id, documentId), isNull(documents.deletedAt)))
+      .leftJoin(profiles, eq(documents.ownerId, profiles.id))
+      .where(and(eq(documents.id, parsedDocId), isNull(documents.deletedAt)))
       .limit(1);
 
     return jsonOk({
       document: docRow,
       permission: access.level,
+      shareExpiresAt: access.expiresAt ? access.expiresAt.toISOString() : null,
+      hasStoredObject: !access.objectKey.startsWith("legacy/"),
     });
   } catch (err) {
+    if (err instanceof NotFoundError && currentUser && parsedDocId) {
+      const [consumedShare] = await db
+        .select({ id: shares.id })
+        .from(shares)
+        .innerJoin(documents, eq(documents.id, shares.documentId))
+        .where(
+          and(
+            eq(shares.documentId, parsedDocId),
+            eq(shares.granteeId, currentUser.id),
+            eq(shares.permission, "view_once"),
+            isNotNull(shares.revokedAt),
+            eq(shares.revokedBy, currentUser.id),
+            isNull(documents.deletedAt)
+          )
+        )
+        .limit(1);
+
+      if (consumedShare) {
+        return jsonError(
+          403,
+          "VIEW_ONCE_CONSUMED",
+          "Access denied. You have already viewed this file and the file is closed."
+        );
+      }
+
+      await recordDocumentDenialIfApplicable(
+        err,
+        currentUser,
+        parsedDocId,
+        "read_metadata"
+      );
+    }
     return handleRouteError(err);
   }
 }
@@ -67,7 +108,7 @@ export async function DELETE(_req: NextRequest, ctx: RouteContext) {
     );
 
     const now = new Date();
-    await withTransaction(async (tx) => {
+    const revokedGranteeIds = await withTransaction(async (tx) => {
       await tx
         .update(documents)
         .set({
@@ -78,7 +119,7 @@ export async function DELETE(_req: NextRequest, ctx: RouteContext) {
           and(eq(documents.id, parsedDocId!), isNull(documents.deletedAt))
         );
 
-      await tx
+      const revokedShares = await tx
         .update(shares)
         .set({
           revokedAt: now,
@@ -87,7 +128,8 @@ export async function DELETE(_req: NextRequest, ctx: RouteContext) {
         })
         .where(
           and(eq(shares.documentId, parsedDocId!), isNull(shares.revokedAt))
-        );
+        )
+        .returning({ granteeId: shares.granteeId });
 
       await recordAudit(tx, {
         actorId: currentUser!.id,
@@ -99,6 +141,22 @@ export async function DELETE(_req: NextRequest, ctx: RouteContext) {
           originalFilename: access.originalFilename,
         },
       });
+
+      return revokedShares.map((s) => s.granteeId);
+    });
+
+    publishLiveEvent({
+      targetUserIds: [access.ownerId, ...revokedGranteeIds],
+      includeAdmins: true,
+      type: "document:deleted",
+      documentId: parsedDocId,
+      reason: "document_deleted",
+    });
+    publishLiveEvent({
+      targetUserIds: [access.ownerId],
+      includeAdmins: true,
+      type: "audit:created",
+      documentId: parsedDocId,
     });
 
     await deleteDocumentObject(access.objectKey).catch((err) => {
@@ -107,15 +165,12 @@ export async function DELETE(_req: NextRequest, ctx: RouteContext) {
 
     return jsonOk({ deleted: true, id: parsedDocId });
   } catch (err) {
-    if (err instanceof ForbiddenError && currentUser && parsedDocId) {
-      await recordAuditEvent({
-        actorId: currentUser.id,
-        actorEmail: currentUser.email,
-        action: "access_denied",
-        documentId: parsedDocId,
-        metadata: { operation: "delete", reason: err.code },
-      }).catch(() => {});
-    }
+    await recordDocumentDenialIfApplicable(
+      err,
+      currentUser,
+      parsedDocId,
+      "delete"
+    );
     return handleRouteError(err);
   }
 }

@@ -4,10 +4,9 @@ import { db } from "@/db/client";
 import { documents, shares } from "@/db/schema";
 import { requireDocumentAccess } from "@/lib/authz/authorize";
 import { ForbiddenError, NotFoundError } from "@/lib/authz/errors";
-import { hasDbEnv } from "./helpers/api";
 import { createTestUser } from "./helpers/users";
 
-describe.skipIf(!hasDbEnv())("G4: Owners (and admins) only", () => {
+describe("G4: Owners (and admins) only", () => {
   it("blocks grantees and outsiders from sharing, revoking, changing permission, or deleting", async () => {
     const alice = await createTestUser("g4-alice");
     const bob = await createTestUser("g4-bob");

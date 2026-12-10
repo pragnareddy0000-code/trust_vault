@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { documents, profiles, shares } from "@/db/schema";
 import { ForbiddenError, NotFoundError } from "./errors";
@@ -11,6 +11,8 @@ import {
 export interface AuthorizationContext {
   level: AccessLevel;
   documentId: string;
+  shareId?: string;
+  expiresAt?: Date | null;
   ownerId: string;
   mimeType: string;
   objectKey: string;
@@ -27,7 +29,10 @@ export interface AuthorizationContext {
 export async function authorize(
   userId: string,
   documentId: string
-): Promise<{ level: AccessLevel; document: Omit<AuthorizationContext, "level"> | null }> {
+): Promise<{
+  level: AccessLevel;
+  document: Omit<AuthorizationContext, "level"> | null;
+}> {
   const rows = await db
     .select({
       docId: documents.id,
@@ -39,7 +44,9 @@ export async function authorize(
       sizeBytes: documents.sizeBytes,
       deletedAt: documents.deletedAt,
       callerRole: profiles.role,
+      shareId: shares.id,
       sharePermission: shares.permission,
+      shareExpiresAt: shares.expiresAt,
     })
     .from(documents)
     .leftJoin(profiles, eq(profiles.id, userId))
@@ -48,7 +55,8 @@ export async function authorize(
       and(
         eq(shares.documentId, documents.id),
         eq(shares.granteeId, userId),
-        isNull(shares.revokedAt)
+        isNull(shares.revokedAt),
+        or(isNull(shares.expiresAt), gt(shares.expiresAt, sql`now()`))
       )
     )
     .where(and(eq(documents.id, documentId), isNull(documents.deletedAt)))
@@ -68,6 +76,8 @@ export async function authorize(
     level = "download";
   } else if (row.sharePermission === "view") {
     level = "view";
+  } else if (row.sharePermission === "view_once") {
+    level = "view_once";
   }
 
   if (level === "none") {
@@ -78,6 +88,8 @@ export async function authorize(
     level,
     document: {
       documentId: row.docId,
+      shareId: row.shareId ?? undefined,
+      expiresAt: row.shareExpiresAt ?? null,
       ownerId: row.ownerId,
       mimeType: row.mimeType,
       objectKey: row.objectKey,
@@ -114,3 +126,29 @@ export async function requireDocumentAccess(
   };
 }
 
+/**
+ * Classifies why a caller received 404 NotFoundError for internal audit logging
+ * ("expired" vs "no_grant") using the database clock. Never expose this to the client.
+ */
+export async function classifyNotFoundDenialReason(
+  userId: string,
+  documentId: string
+): Promise<"expired" | "no_grant"> {
+  const rows = await db
+    .select({ id: shares.id })
+    .from(shares)
+    .innerJoin(documents, eq(shares.documentId, documents.id))
+    .where(
+      and(
+        eq(shares.documentId, documentId),
+        eq(shares.granteeId, userId),
+        isNull(shares.revokedAt),
+        isNotNull(shares.expiresAt),
+        lte(shares.expiresAt, sql`now()`),
+        isNull(documents.deletedAt)
+      )
+    )
+    .limit(1);
+
+  return rows.length > 0 ? "expired" : "no_grant";
+}

@@ -62,6 +62,56 @@ describe("Upload size and MIME limits", () => {
     expect(
       validateMimeAndMagicBytes("text/plain; charset=utf-8", Buffer.from("hi"))
     ).toBe("text/plain");
+
+    // Legacy Office OLE2 (.doc/.xls/.ppt)
+    const ole2 = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    expect(validateMimeAndMagicBytes("application/msword", ole2, "a.doc")).toBe(
+      "application/msword"
+    );
+    expect(
+      validateMimeAndMagicBytes("application/vnd.ms-excel", ole2, "a.xls")
+    ).toBe("application/vnd.ms-excel");
+    expect(
+      validateMimeAndMagicBytes("application/vnd.ms-powerpoint", ole2, "a.ppt")
+    ).toBe("application/vnd.ms-powerpoint");
+
+    // OOXML (.docx/.xlsx/.pptx) and ZIP (including Windows x-zip-compressed)
+    const pk = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]);
+    expect(
+      validateMimeAndMagicBytes(
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        pk,
+        "deck.pptx"
+      )
+    ).toBe(
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    );
+    expect(
+      validateMimeAndMagicBytes("application/x-zip-compressed", pk, "arch.zip")
+    ).toBe("application/zip");
+
+    // Markdown & CSV Windows browser quirks
+    expect(
+      validateMimeAndMagicBytes(
+        "application/octet-stream",
+        Buffer.from("# Notes\n"),
+        "README.md"
+      )
+    ).toBe("text/markdown");
+    expect(
+      validateMimeAndMagicBytes(
+        "application/vnd.ms-excel",
+        Buffer.from("a,b\n1,2\n"),
+        "data.csv"
+      )
+    ).toBe("text/csv");
+    expect(
+      validateMimeAndMagicBytes(
+        "application/json",
+        Buffer.from('{"ok":true}'),
+        "data.json"
+      )
+    ).toBe("application/json");
   });
 
   it("rejects disguised executables/HTML/SVG with 415 UnsupportedMediaTypeError", () => {
@@ -86,6 +136,7 @@ describe("Upload size and MIME limits", () => {
     expect(isInlineSafeMimeType("image/png")).toBe(true);
     expect(isInlineSafeMimeType("image/jpeg")).toBe(true);
     expect(isInlineSafeMimeType("text/plain")).toBe(true);
+    expect(isInlineSafeMimeType("text/markdown")).toBe(true);
     expect(isInlineSafeMimeType("application/zip")).toBe(false);
     expect(isInlineSafeMimeType("text/html")).toBe(false);
   });

@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { normalizePgConnectionString } from "../db/client";
 import { loadEnvFiles } from "./load-env";
 
 const EXPECTED_TABLES: Record<string, string[]> = {
@@ -24,6 +25,7 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     "granted_by",
     "created_at",
     "updated_at",
+    "expires_at",
     "revoked_at",
     "revoked_by",
   ],
@@ -45,10 +47,11 @@ const EXPECTED_TABLES: Record<string, string[]> = {
 
 async function main() {
   loadEnvFiles();
-  const url = process.env.DATABASE_URL || process.env.MIGRATION_DATABASE_URL;
-  if (!url) {
+  const rawUrl = process.env.DATABASE_URL || process.env.MIGRATION_DATABASE_URL;
+  if (!rawUrl) {
     throw new Error("DATABASE_URL (or MIGRATION_DATABASE_URL) is required");
   }
+  const url = normalizePgConnectionString(rawUrl);
 
   const pool = new Pool({
     connectionString: url,

@@ -1,66 +1,57 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLiveQuery } from "@neon/realtime-react";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import {
   DocumentTable,
   type DocumentListItem,
 } from "@/components/DocumentTable";
-import { useRealtimeEnabled } from "@/components/RealtimeProvider";
+import { LiveBadge } from "@/components/LiveBadge";
+import {
+  useLiveSync,
+  useRealtimeEnabled,
+} from "@/components/RealtimeProvider";
 
 interface LiveSharedRow {
   shareId: string;
   documentId: string;
-  title: string;
-  originalFilename: string;
-  mimeType: string;
-  sizeBytes: number;
-  permission: string;
-  documentCreatedAt: string;
+  expiresAt?: string | null;
 }
 
-function LiveSharedSubscriber({
+const MAX_EXPIRY_TIMERS = 20;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function NeonSharedPing({
   sealedQuery,
   refreshQuery,
-  fallbackDocs,
-  onFallback,
+  onChange,
+  onError,
 }: {
   sealedQuery: SealedLiveQuery<LiveSharedRow>;
   refreshQuery: () => Promise<SealedLiveQuery<LiveSharedRow>>;
-  fallbackDocs: DocumentListItem[];
-  onFallback: () => void;
+  onChange: () => void;
+  onError: () => void;
 }) {
   const { data, status } = useLiveQuery(sealedQuery, { refreshQuery });
 
   useEffect(() => {
     if (status === "error") {
-      onFallback();
+      onError();
     }
-  }, [status, onFallback]);
+  }, [status, onError]);
 
-  const rows: DocumentListItem[] = data
-    ? data.map((r) => ({
-        id: r.documentId,
-        title: r.title,
-        originalFilename: r.originalFilename,
-        mimeType: r.mimeType,
-        sizeBytes: r.sizeBytes,
-        permission: r.permission,
-        createdAt: r.documentCreatedAt,
-      }))
-    : fallbackDocs;
+  useEffect(() => {
+    if (data) {
+      onChange();
+    }
+  }, [data, onChange]);
 
-  return <DocumentTable documents={rows} mode="shared" />;
+  return null;
 }
 
-function LiveSharedView({
-  fallbackDocs,
-  onFallback,
-}: {
-  fallbackDocs: DocumentListItem[];
-  onFallback: () => void;
-}) {
+function NeonSharedListener({ onChange }: { onChange: () => void }) {
+  const [failed, setFailed] = useState(false);
   const [sealedQuery, setSealedQuery] =
     useState<SealedLiveQuery<LiveSharedRow> | null>(null);
 
@@ -81,41 +72,43 @@ function LiveSharedView({
   }, []);
 
   useEffect(() => {
+    if (failed) return;
     let active = true;
     requestSealedQuery()
       .then((q) => {
         if (active) setSealedQuery(q);
       })
       .catch(() => {
-        if (active) onFallback();
+        if (active) setFailed(true);
       });
     return () => {
       active = false;
     };
-  }, [requestSealedQuery, onFallback]);
+  }, [failed, requestSealedQuery]);
 
-  if (!sealedQuery) {
-    return <DocumentTable documents={fallbackDocs} mode="shared" />;
+  const handleError = useCallback(() => setFailed(true), []);
+
+  if (failed || !sealedQuery) {
+    return null;
   }
 
   return (
-    <LiveSharedSubscriber
+    <NeonSharedPing
       sealedQuery={sealedQuery}
       refreshQuery={requestSealedQuery}
-      fallbackDocs={fallbackDocs}
-      onFallback={onFallback}
+      onChange={onChange}
+      onError={handleError}
     />
   );
 }
 
 export default function SharedWithMePage() {
   const realtimeConfigured = useRealtimeEnabled();
-  const [usePolling, setUsePolling] = useState(!realtimeConfigured);
   const [docs, setDocs] = useState<DocumentListItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const enablePolling = useCallback(() => setUsePolling(true), []);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const fetchPolling = useCallback(async () => {
+  const fetchShared = useCallback(async () => {
     try {
       const res = await fetch("/api/documents?scope=shared", {
         cache: "no-store",
@@ -123,6 +116,7 @@ export default function SharedWithMePage() {
       if (res.ok) {
         const data = await res.json();
         setDocs(data.documents ?? []);
+        setNowMs(Date.now());
       }
     } finally {
       setLoading(false);
@@ -130,11 +124,59 @@ export default function SharedWithMePage() {
   }, []);
 
   useEffect(() => {
-    fetchPolling();
-    if (!usePolling) return;
-    const timer = setInterval(fetchPolling, 5000);
-    return () => clearInterval(timer);
-  }, [fetchPolling, usePolling]);
+    fetchShared();
+  }, [fetchShared]);
+
+  useLiveSync(fetchShared, {
+    eventTypes: [
+      "share:created",
+      "share:updated",
+      "share:revoked",
+      "document:deleted",
+    ],
+  });
+
+  // Realtime live queries cannot run SQL now(), so hide client-expired rows and
+  // schedule capped per-grant expiry timers that hide rows + confirm with server.
+  useEffect(() => {
+    const now = Date.now();
+    const upcoming = docs
+      .map((d) => ({
+        id: d.id,
+        ms: d.expiresAt ? new Date(d.expiresAt).getTime() : NaN,
+      }))
+      .filter((entry) => !Number.isNaN(entry.ms) && entry.ms > now)
+      .sort((a, b) => a.ms - b.ms)
+      .slice(0, MAX_EXPIRY_TIMERS);
+
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    for (const entry of upcoming) {
+      const delay = entry.ms - now;
+      if (delay <= MAX_TIMEOUT_MS) {
+        timers.push(
+          setTimeout(() => {
+            setNowMs(Date.now());
+            void fetchShared();
+          }, delay + 50)
+        );
+      }
+    }
+
+    return () => {
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
+    };
+  }, [docs, fetchShared]);
+
+  const visibleDocs = useMemo(
+    () =>
+      docs.filter((doc) => {
+        if (!doc.expiresAt) return true;
+        return new Date(doc.expiresAt).getTime() > nowMs;
+      }),
+    [docs, nowMs]
+  );
 
   return (
     <div className="space-y-6">
@@ -142,27 +184,22 @@ export default function SharedWithMePage() {
         <div>
           <h1 className="text-2xl font-bold text-white">Shared with me</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Active grants only. Revoked documents disappear immediately.
+            Active grants only. Newly shared, expired, or revoked documents
+            update live.
           </p>
         </div>
-        <span className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs text-slate-300">
-          {usePolling ? "Polling (5s)" : "Live (Neon Realtime)"}
-        </span>
+        <LiveBadge />
       </div>
 
-      {!usePolling ? (
-        <LiveSharedView
-          fallbackDocs={docs}
-          onFallback={enablePolling}
-        />
-      ) : loading ? (
+      {realtimeConfigured && <NeonSharedListener onChange={fetchShared} />}
+
+      {loading ? (
         <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-sm text-slate-400">
           Loading shared documents...
         </div>
       ) : (
-        <DocumentTable documents={docs} mode="shared" />
+        <DocumentTable documents={visibleDocs} mode="shared" />
       )}
     </div>
   );
 }
-

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { formatFileTypeLabel } from "@/lib/upload/file-type-label";
 
 export interface DocumentListItem {
   id: string;
@@ -10,6 +11,7 @@ export interface DocumentListItem {
   sizeBytes: number;
   createdAt: string;
   permission?: string;
+  expiresAt?: string | null;
   ownerEmail?: string;
 }
 
@@ -64,7 +66,7 @@ export function DocumentTable({
                 </div>
               </td>
               <td className="px-4 py-3 text-xs text-slate-300">
-                {doc.mimeType}
+                {formatFileTypeLabel(doc.mimeType, doc.originalFilename)}
               </td>
               <td className="px-4 py-3 text-xs text-slate-300">
                 {formatBytes(doc.sizeBytes)}
@@ -76,15 +78,26 @@ export function DocumentTable({
               )}
               {mode === "shared" && (
                 <td className="px-4 py-3">
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                      doc.permission === "download"
-                        ? "bg-emerald-500/15 text-emerald-300"
-                        : "bg-amber-500/15 text-amber-300"
-                    }`}
-                  >
-                    {doc.permission}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                        doc.permission === "download"
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : doc.permission === "view_once"
+                            ? "bg-purple-500/15 text-purple-300"
+                            : "bg-amber-500/15 text-amber-300"
+                      }`}
+                    >
+                      {doc.permission === "view_once"
+                        ? "view once"
+                        : doc.permission}
+                    </span>
+                    {doc.expiresAt && (
+                      <span className="text-xs text-slate-400">
+                        Expires on {new Date(doc.expiresAt).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
                 </td>
               )}
               <td className="px-4 py-3 text-right">

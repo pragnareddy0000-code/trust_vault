@@ -1,17 +1,23 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
+import { useBroadcastLiveEvent } from "@/components/RealtimeProvider";
 
 interface UploadFormProps {
   onUploaded?: () => void;
 }
 
+const ACCEPTED_TYPES =
+  ".pdf,.png,.jpg,.jpeg,.ppt,.pptx,.xls,.xlsx,.doc,.docx,.txt,.csv,.json,.md,.markdown,.zip";
+
 export function UploadForm({ onUploaded }: UploadFormProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [title, setTitle] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const broadcast = useBroadcastLiveEvent();
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -49,7 +55,12 @@ export function UploadForm({ onUploaded }: UploadFormProps) {
 
       setTitle("");
       setFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       setSuccess(`Uploaded "${body.document.title}" securely.`);
+      broadcast({ type: "document:created", documentId: body.document.id });
+      broadcast({ type: "audit:created", documentId: body.document.id });
       onUploaded?.();
     } catch {
       setError("Network error while uploading document.");
@@ -63,10 +74,12 @@ export function UploadForm({ onUploaded }: UploadFormProps) {
       onSubmit={handleSubmit}
       className="rounded-xl border border-slate-800 bg-slate-900/70 p-5"
     >
-      <h2 className="text-base font-semibold text-white">Upload Private Document</h2>
+      <h2 className="text-base font-semibold text-white">
+        Upload private document
+      </h2>
       <p className="mt-1 text-xs text-slate-400">
-        Maximum 4 MB. Allowed: PDF, PNG, JPEG, TXT, CSV, JSON, DOCX, XLSX, ZIP.
-        Stored privately with no public links.
+        Max 4 MB. Allowed: PDF, PNG, JPEG, PPT/PPTX, XLS/XLSX, DOC/DOCX, TXT,
+        CSV, JSON, MD, ZIP. Private by default.
       </p>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -95,8 +108,10 @@ export function UploadForm({ onUploaded }: UploadFormProps) {
             File
           </label>
           <input
+            ref={fileInputRef}
             id="doc-file"
             type="file"
+            accept={ACCEPTED_TYPES}
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
             className="mt-1 block w-full text-sm text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-800 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:bg-slate-700"
           />
@@ -126,4 +141,3 @@ export function UploadForm({ onUploaded }: UploadFormProps) {
     </form>
   );
 }
-

@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { recordAuditEvent } from "@/lib/audit/record";
 import { syncProfileAndAuditLogin } from "@/lib/auth/current-user";
+import { sendVerificationChallenge } from "@/lib/auth/send-verification";
 import { auth } from "@/lib/auth/server";
 
 export interface AuthActionState {
@@ -33,18 +34,39 @@ export async function signInWithEmail(
       metadata: { source: "server_action" },
     }).catch(() => {});
 
-    return { error: result.error.message || "Invalid email or password." };
+    const errMsg = result.error.message || "Invalid email or password.";
+    const needsVerification =
+      errMsg.toLowerCase().includes("verif") ||
+      (result.error as { status?: number }).status === 403;
+
+    if (needsVerification) {
+      await sendVerificationChallenge(email).catch(() => {});
+      redirect(`/auth/verify-email?email=${encodeURIComponent(email)}&sent=1`);
+    }
+
+    return { error: errMsg };
   }
 
   const sessionRes = await auth.getSession();
   const sessionData = (
     sessionRes as {
       data?: {
-        user?: { id?: string; email?: string; name?: string | null };
+        user?: {
+          id?: string;
+          email?: string;
+          name?: string | null;
+          emailVerified?: boolean;
+        };
         session?: { id?: string; token?: string };
       } | null;
     }
   )?.data;
+
+  if (sessionData?.user && sessionData.user.emailVerified === false) {
+    await auth.signOut().catch(() => {});
+    await sendVerificationChallenge(email).catch(() => {});
+    redirect(`/auth/verify-email?email=${encodeURIComponent(email)}&sent=1`);
+  }
 
   if (sessionData?.user?.id && sessionData.user.email) {
     await syncProfileAndAuditLogin({
@@ -59,4 +81,3 @@ export async function signInWithEmail(
 
   redirect("/dashboard");
 }
-

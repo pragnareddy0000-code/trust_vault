@@ -2,7 +2,10 @@
 
 import { redirect } from "next/navigation";
 import { syncProfileAndAuditLogin } from "@/lib/auth/current-user";
+import { resolveAppOrigin } from "@/lib/auth/origin";
+import { sendVerificationChallenge } from "@/lib/auth/send-verification";
 import { auth } from "@/lib/auth/server";
+import { verifyGenuineEmail } from "@/lib/auth/verify-email-address";
 import type { AuthActionState } from "../sign-in/actions";
 
 export async function signUpWithEmail(
@@ -15,14 +18,24 @@ export async function signUpWithEmail(
 
   if (!name || !email || password.length < 8) {
     return {
-      error: "Name, valid email, and a password of at least 8 characters are required.",
+      error:
+        "Name, valid email, and a password of at least 8 characters are required.",
     };
   }
+
+  const emailCheck = await verifyGenuineEmail(email);
+  if (!emailCheck.genuine) {
+    return { error: emailCheck.reason };
+  }
+
+  const origin = await resolveAppOrigin();
+  const callbackURL = `${origin}/auth/verify-email`;
 
   const result = await auth.signUp.email({
     name,
     email,
     password,
+    callbackURL,
   });
 
   if (result.error) {
@@ -33,13 +46,20 @@ export async function signUpWithEmail(
   const sessionData = (
     sessionRes as {
       data?: {
-        user?: { id?: string; email?: string; name?: string | null };
+        user?: {
+          id?: string;
+          email?: string;
+          name?: string | null;
+          emailVerified?: boolean;
+        };
         session?: { id?: string; token?: string };
       } | null;
     }
   )?.data;
 
-  if (sessionData?.user?.id && sessionData.user.email) {
+  // Enforce backend mailbox verification: do not admit unverified/fake emails
+  // into TrustVault or profiles until they prove ownership via OTP/link.
+  if (sessionData?.user?.emailVerified === true && sessionData.user.id && sessionData.user.email) {
     await syncProfileAndAuditLogin({
       id: sessionData.user.id,
       email: sessionData.user.email,
@@ -48,8 +68,11 @@ export async function signUpWithEmail(
         sessionData.session?.id ?? sessionData.session?.token ?? null,
       source: "server_action_signup",
     });
+    redirect("/dashboard");
   }
 
-  redirect("/dashboard");
-}
+  await sendVerificationChallenge(email).catch(() => {});
+  await auth.signOut().catch(() => {});
 
+  redirect(`/auth/verify-email?email=${encodeURIComponent(email)}&sent=1`);
+}

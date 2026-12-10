@@ -35,3 +35,12 @@
 - **Topic:** Server-side upload validation & inline rendering (`lib/upload/limits.ts`, `lib/upload/types.ts`, `lib/http/headers.ts`).
 - **Mitigation:** Never trust `Content-Length` or browser-supplied file extensions. `readStreamWithLimit()` counts bytes chunk-by-chunk and aborts above 4 MB (`413`). `validateMimeAndMagicBytes()` validates allow-listed MIME types against magic bytes (`%PDF-`, PNG, JPEG, ZIP/OOXML, non-binary text). Inline `/view` is strictly restricted to PDF, PNG, JPEG, and plain text with `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and `Content-Security-Policy: default-src 'none'; script-src 'none'; ...`.
 
+## Entry 6 — 2026-12-10 — Database-Clock Share Expiry Without Cron Jobs
+
+- **Topic:** Time-bounded share grants (`db/migrations/0003_share_expiry.sql`, `lib/authz/authorize.ts`, `lib/validation/expiry.ts`, `app/api/documents/[id]/shares/**`).
+- **Pitfalls avoided:**
+  1. **Using `now()` inside a partial unique index:** Putting `WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())` in a Postgres partial unique index fails because `now()` is `STABLE`, not `IMMUTABLE`. **Fix:** Kept `shares_active_unique_idx` solely on `WHERE revoked_at IS NULL`, added a composite index on `(document_id, grantee_id, revoked_at, expires_at)`, and handled re-sharing to a user whose previous non-revoked grant is already expired by updating that existing `shares` row in-place inside `withTransaction` (`POST /api/documents/[id]/shares`).
+  2. **Validating expiry against the app/client clock:** Comparing `expiresAt` against `Date.now()` in Node.js or trusting browser timers risks clock skew and client clock spoofing. **Fix:** Validated future/365-day bounds (`lib/validation/expiry.ts`) and active access (`lib/authz/authorize.ts`) strictly against Postgres `now()`, while using client timers solely to hide expired rows and show `"This share has expired"` on an already-open viewer page.
+  3. **Realtime live queries cannot use `now()`:** `sealSharedWithMeQuery` selects `shares.expires_at` without filtering by `now()`, and `SharedWithMePage` hides expired rows client-side with capped timers plus focus/live-event refetches while the server enforces `404`.
+- **Commit / files:** See `db/migrations/0003_share_expiry.sql`, `lib/authz/authorize.ts`, `lib/validation/expiry.ts`, and `tests/share-expiry.test.ts` (commit link added upon pushing).
+

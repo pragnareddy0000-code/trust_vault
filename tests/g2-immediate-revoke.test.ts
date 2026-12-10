@@ -5,10 +5,9 @@ import { db } from "@/db/client";
 import { documents, shares } from "@/db/schema";
 import { authorize, requireDocumentAccess } from "@/lib/authz/authorize";
 import { NotFoundError } from "@/lib/authz/errors";
-import { hasDbEnv } from "./helpers/api";
 import { createTestUser } from "./helpers/users";
 
-describe.skipIf(!hasDbEnv())("G2: Revoke is immediate", () => {
+describe("G2: Revoke is immediate", () => {
   it("immediately returns none / 404 on every operation once revoked_at is set", async () => {
     const alice = await createTestUser("g2-alice");
     const bob = await createTestUser("g2-bob");

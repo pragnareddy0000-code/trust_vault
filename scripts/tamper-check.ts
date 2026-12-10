@@ -1,15 +1,17 @@
 import { Pool } from "pg";
+import { normalizePgConnectionString } from "../db/client";
 import { verifyAuditChain } from "../lib/audit/verify";
 import { loadEnvFiles } from "./load-env";
 
 async function main() {
   loadEnvFiles();
-  const runtimeUrl = process.env.DATABASE_URL;
+  const rawRuntimeUrl = process.env.DATABASE_URL;
   const migrationUrl = process.env.MIGRATION_DATABASE_URL;
 
-  if (!runtimeUrl) {
+  if (!rawRuntimeUrl) {
     throw new Error("DATABASE_URL is required in .env.local");
   }
+  const runtimeUrl = normalizePgConnectionString(rawRuntimeUrl);
 
   console.log("1. Verifying current audit hash chain...");
   const before = await verifyAuditChain();

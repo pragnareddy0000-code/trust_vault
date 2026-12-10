@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/current-user";
+import { ForbiddenError } from "@/lib/authz/errors";
 import { auth } from "@/lib/auth/server";
 
 async function signOutAction() {
@@ -17,7 +18,10 @@ export default async function DashboardLayout({
   let user;
   try {
     user = await requireUser();
-  } catch {
+  } catch (err) {
+    if (err instanceof ForbiddenError) {
+      redirect("/auth/verify-email");
+    }
     redirect("/auth/sign-in");
   }
 
@@ -48,17 +52,36 @@ export default async function DashboardLayout({
               >
                 Shared with me
               </Link>
-              {user.role === "admin" && (
-                <Link href="/dashboard/audit" className="text-amber-300 hover:text-amber-200">
-                  Admin Audit
-                </Link>
-              )}
+              <Link
+                href="/dashboard/audit"
+                className={
+                  user.role === "admin"
+                    ? "text-amber-300 hover:text-amber-200"
+                    : "hover:text-white"
+                }
+              >
+                Audit
+              </Link>
             </nav>
           </div>
 
           <div className="flex items-center gap-4">
             <div className="text-right text-xs">
-              <div className="font-medium text-white">{user.email}</div>
+              <div className="flex items-center justify-end gap-1.5 font-medium text-white">
+                <span>{user.email}</span>
+                {user.emailVerified ? (
+                  <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                    Verified
+                  </span>
+                ) : (
+                  <Link
+                    href={`/auth/verify-email?email=${encodeURIComponent(user.email)}`}
+                    className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 hover:bg-amber-500/25"
+                  >
+                    Unverified
+                  </Link>
+                )}
+              </div>
               <div className="text-slate-400">Role: {user.role}</div>
             </div>
             <form action={signOutAction}>

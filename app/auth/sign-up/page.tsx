@@ -2,6 +2,7 @@
 
 import { useActionState } from "react";
 import Link from "next/link";
+import { VerifyEmailField } from "@/components/VerifyEmailField";
 import type { AuthActionState } from "../sign-in/actions";
 import { signUpWithEmail } from "./actions";
 
@@ -39,22 +40,7 @@ export default function SignUpPage() {
             />
           </div>
 
-          <div>
-            <label
-              htmlFor="email"
-              className="block text-xs font-medium text-slate-300"
-            >
-              Email
-            </label>
-            <input
-              id="email"
-              name="email"
-              type="email"
-              required
-              autoComplete="email"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-            />
-          </div>
+          <VerifyEmailField />
 
           <div>
             <label
